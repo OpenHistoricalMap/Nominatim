@@ -34,6 +34,11 @@ GRANT SELECT ON import_polygon_delete TO "{{config.DATABASE_WEBUSER}}";
 -- Country grid
 GRANT SELECT ON country_osm_grid TO "{{config.DATABASE_WEBUSER}}";
 
+-- OHM: chronology members, created by the OHM import style
+{% if 'ohm_chronology_member' in db.tables %}
+GRANT SELECT ON ohm_chronology_member TO "{{config.DATABASE_WEBUSER}}";
+{% endif %}
+
 -- Tokenizer tables (word table)
 {% if 'word' in db.tables %}
 GRANT SELECT ON word TO "{{config.DATABASE_WEBUSER}}";

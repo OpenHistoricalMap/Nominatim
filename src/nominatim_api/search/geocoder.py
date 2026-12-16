@@ -171,6 +171,53 @@ class ForwardGeocoder:
 
         return results
 
+    async def group_chronologies(self, results: SearchResults) -> SearchResults:
+        """ OHM: show one result per chronology relation instead of one
+            per member. The best ranked member stands in for the chronology:
+            it keeps its geometry and names but points to the chronology.
+            Members of no chronology are left as they are.
+        """
+        member_ids = [r.osm_object[1] for r in results
+                      if r.osm_object is not None and r.osm_object[0] == 'R']
+        if not member_ids:
+            return results
+
+        async def _has_table() -> bool:
+            return bool(await self.conn.scalar(
+                sa.select(sa.func.to_regclass('ohm_chronology_member').is_not(None))))
+
+        if not await self.conn.get_cached_value('OHM', 'chronology_table', _has_table):
+            return results
+
+        t = sa.table('ohm_chronology_member',
+                     sa.column('chronology_id', sa.BigInteger),
+                     sa.column('member_id', sa.BigInteger))
+        sql = sa.select(t.c.member_id, sa.func.min(t.c.chronology_id))\
+                .where(t.c.member_id.in_(member_ids))\
+                .group_by(t.c.member_id)
+        chronology_of = {row[0]: row[1] for row in await self.conn.execute(sql)}
+        if not chronology_of:
+            return results
+
+        grouped = SearchResults()
+        seen = set()
+        for result in sorted(results, key=lambda r: r.ranking):
+            if result.osm_object is not None and result.osm_object[0] == 'R' \
+               and result.osm_object[1] in chronology_of:
+                member_id = result.osm_object[1]
+                result.osm_object = ('R', chronology_of[member_id])
+                if result.extratags is None:
+                    result.extratags = {}
+                result.extratags['ohm:chronology_member'] = f'r{member_id}'
+            if result.osm_object is not None:
+                if result.osm_object in seen:
+                    continue
+                seen.add(result.osm_object)
+            grouped.append(result)
+
+        log().var_dump('Chronologies grouped', len(results) - len(grouped))
+        return grouped
+
     def sort_and_cut_results(self, results: SearchResults) -> SearchResults:
         """ Remove badly matching results, sort by ranking and
             limit to the configured number of results.
@@ -309,6 +356,7 @@ class ForwardGeocoder:
             # Execute SQL until an appropriate result is found.
             results = await self.execute_searches(query, searches[:50])
             results = self.pre_filter_results(results)
+            results = await self.group_chronologies(results)
             await add_result_details(self.conn, results, self.params)
             log().result_dump('Preliminary Results', ((r.accuracy, r) for r in results))
             if len(results) > 1:
