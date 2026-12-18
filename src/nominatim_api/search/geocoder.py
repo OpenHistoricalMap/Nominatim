@@ -8,6 +8,7 @@
 Public interface to the search code.
 """
 from typing import List, Any, Optional, Iterator, Tuple, Dict
+import dataclasses
 import itertools
 import re
 import difflib
@@ -25,6 +26,7 @@ from .db_searches import AbstractSearch
 from .query_analyzer_factory import make_query_analyzer, AbstractQueryAnalyzer
 from .query_preprocessor import QueryPreprocessor
 from .query import Phrase, QueryStruct
+from .ohm_chronology import group_chronologies
 
 
 class ForwardGeocoder:
@@ -307,8 +309,21 @@ class ForwardGeocoder:
 
         if searches:
             # Execute SQL until an appropriate result is found.
-            results = await self.execute_searches(query, searches[:50])
+            # Ask the database for more candidates than needed when
+            # SEARCH_CANDIDATE_FACTOR is set, so that results which are
+            # grouped later on still fill the list. The final list is cut
+            # back to the requested number of results.
+            params = self.params
+            factor = self.conn.config.get_int('SEARCH_CANDIDATE_FACTOR')
+            if factor > 1:
+                self.params = dataclasses.replace(
+                    params, max_results=params.max_results * factor)
+            try:
+                results = await self.execute_searches(query, searches[:50])
+            finally:
+                self.params = params
             results = self.pre_filter_results(results)
+            results = await group_chronologies(self.conn, results)
             await add_result_details(self.conn, results, self.params)
             log().result_dump('Preliminary Results', ((r.accuracy, r) for r in results))
             if len(results) > 1:
